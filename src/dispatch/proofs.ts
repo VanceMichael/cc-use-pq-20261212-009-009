@@ -2,6 +2,7 @@ import { ceiling, int, key } from "../weft/index-cells.js";
 import { decodeSpool, sha, type Evidence } from "../weft/spool.js";
 import { inspectRun } from "../review/permit.js";
 import type { Records } from "../custodians/catalogue.js";
+import { pin } from "../custodians/catalogue.js";
 
 export interface SealBody {
   run: string;
@@ -109,12 +110,23 @@ export function verify(input: Records, raw: unknown) {
     }
     return { ok: false as const, reason: err.message };
   }
-  const originals = saved.originals.filter(record => input.spools.get(record.id)?.fingerprint !== record.sha256);
+  const originals = saved.originals.filter(record =>
+    !(input.variants.get(record.id) ?? []).some(spool => spool.fingerprint === record.sha256));
   if (originals.length) {
     return { ok: false as const, reason: "missing or changed originals", targets: originals.map(x => x.id) };
   }
-  const current = certify(input, saved.run);
-  return current?.checksum === saved.checksum ? { ok: true as const } : { ok: false as const, reason: "result cannot be replayed" };
+  // The certificate names the bytes it was issued against.  An equivalent
+  // re-layout may also be present, but replaying must resolve every cited
+  // original to exactly those bytes, regardless of which copy arrived first.
+  const pinned = pin(input, new Map(saved.originals.map(row => [row.id, row.sha256])));
+  const current = certify(pinned, saved.run);
+  if (!current) {
+    return { ok: false as const, reason: "result cannot be replayed" };
+  }
+  if (current.checksum !== saved.checksum) {
+    return { ok: false as const, reason: "result cannot be replayed" };
+  }
+  return { ok: true as const };
 }
 
 export function prove(seal: unknown, index: number, file: Buffer) {

@@ -1,4 +1,4 @@
-import { records, type Records, unique } from "../custodians/catalogue.js";
+import { locatedRecords, records, type Records, unique } from "../custodians/catalogue.js";
 import { int, key } from "../weft/index-cells.js";
 import { inspectRun } from "./permit.js";
 
@@ -13,23 +13,25 @@ export function rowView(input: Records, run: string, from: number, to: number, l
   }
   const compared = check.evaluation.compared.filter(row => row >= from && row < to);
   const skipped = check.evaluation.skipped.filter(row => row.row >= from && row.row < to);
-  const status = new Map<number, { repairs: number; waived: number; unresolved: number }>();
+  const status = new Map<number, { repairs: number; waived: number; unresolved: number; contested: number }>();
   for (const evidence of check.workshop.examined) {
     const row = evidence.point.y;
     if (row < from || row >= to) {
       continue;
     }
-    const value = status.get(row) ?? { repairs: 0, waived: 0, unresolved: 0 };
+    const value = status.get(row) ?? { repairs: 0, waived: 0, unresolved: 0, contested: 0 };
     value.repairs++;
     if (evidence.condition === "accepted") {
       value.waived++;
     } else {
       value.unresolved++;
     }
+    value.contested += Number(evidence.condition === "conflicting");
     status.set(row, value);
   }
   const rows = Array.from(status.entries()).sort(([a], [b]) => a - b);
-  return { recognized: true as const, run, from, to, compared, skipped, state: check.state,
+  const unresolved = check.evaluation.unresolved.filter(item => item.row >= from && item.row < to);
+  return { recognized: true as const, run, from, to, compared, skipped, unresolved, state: check.state,
     affectedRows: rows.length, omitted: Math.max(0, rows.length - limit),
     rows: rows.slice(0, limit).map(([row, counts]) => ({ row, ...counts })) };
 }
@@ -65,7 +67,8 @@ export function compareRuns(before: Records, after: Records, run: string, max: n
 export function workshopRuns(input: Records, workshop: string, limit: number) {
   key(workshop);
   int(limit, 1, 200, "workshop report limit");
-  const matched = Array.from(input.items.keys()).sort().filter(run =>
+  const labels = new Set([...input.items.keys(), ...[...input.disputed.keys()].map(tag => tag.split("/")[0])]);
+  const matched = Array.from(labels).sort().filter(run =>
     records(input, run, "palette").some(item => item.data.workshop === workshop));
   const totals = { ready: 0, pending: 0, unknown: 0, handoffs: 0, unresolved: 0 };
   const rows = [];
@@ -91,7 +94,7 @@ export function batchReport(input: Records, material: string, max: number) {
   int(max, 1, 200, "batch report limit");
   const alternatives = new Map<string, { producer: string; colors: string[]; run: string; evidence: ReturnType<typeof unique> }[]>();
   for (const run of Array.from(input.items.keys()).sort()) {
-    const found = records(input, run, "palette");
+    const found = locatedRecords(input, run, "palette");
     for (const item of found) {
       if (item.data.batch !== material) {
         continue;

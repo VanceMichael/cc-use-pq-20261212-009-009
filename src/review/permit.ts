@@ -1,4 +1,4 @@
-import { disputeList, records, unique, type Records } from "../custodians/catalogue.js";
+import { disputeList, locatedRecords, records, unique, type Records } from "../custodians/catalogue.js";
 import { int, key } from "../weft/index-cells.js";
 import { patternPlot } from "./plot.js";
 import { materialReview, acceptanceProof } from "./expertise.js";
@@ -6,14 +6,34 @@ import { materialReview, acceptanceProof } from "./expertise.js";
 export function inspectRun(input: Records, run: string) {
   key(run);
   const conflicts = disputeList(input, run);
-  const template = records(input, run, "pattern")[0];
-  const textile = records(input, run, "palette")[0];
+  const templates = locatedRecords(input, run, "pattern");
+  const textiles = locatedRecords(input, run, "palette");
+  const template = templates[0];
+  const textile = textiles[0];
   if (!template || !textile) {
     return { state: "unknown" as const, run,
       issues: [...(!template ? ["pattern unavailable"] : []), ...(!textile ? ["palette unavailable"] : [])], conflicts };
   }
+  // Two independent declarations of the authorized pattern or the material
+  // itself cannot be reconciled by picking an arrival: without a single
+  // applicable original the run's basis is genuinely unknown.  The conflict
+  // keeps its cause and every physical source for the examiner.
+  const doubled: string[] = [];
+  if (templates.length > 1) {
+    doubled.push("competing pattern declarations");
+    conflicts.push({ id: run + "/pattern", reason: "competing pattern declarations", kinds: ["pattern"],
+      origins: unique(templates.flatMap(item => item.origins)) });
+  }
+  if (textiles.length > 1) {
+    doubled.push("competing palette declarations");
+    conflicts.push({ id: run + "/palette", reason: "competing palette declarations", kinds: ["palette"],
+      origins: unique(textiles.flatMap(item => item.origins)) });
+  }
+  if (doubled.length) {
+    return { state: "unknown" as const, run, issues: doubled, conflicts };
+  }
   const pattern = template.data, palette = textile.data;
-  const issues = [];
+  const issues: string[] = [];
   if (palette.colors.length !== pattern.colors.length || palette.colors.some(color => !pattern.colors.includes(color))) {
     issues.push("sample colors differ from authorized pattern");
   }

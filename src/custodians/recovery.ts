@@ -30,17 +30,22 @@ function compareSections(previous: ReturnType<typeof decodeSpool>, incoming: Ret
   return { state: "matches", sections: previous.items.map(part => part.origin.section) };
 }
 
-function replaceBounded(originals: readonly Buffer[], incoming: Buffer, id: number) {
-  const others = originals.filter(original => {
-    try {
-      return decodeSpool(original).id !== id;
-    } catch (error) {
-      if (!(error instanceof RangeError)) {
-        throw error;
-      }
-      return true;
+function identify(original: Buffer) {
+  try {
+    return decodeSpool(original);
+  } catch (error) {
+    if (!(error instanceof RangeError)) {
+      throw error;
     }
-  });
+    return null;
+  }
+}
+
+// The restored spool takes the place of every existing file carrying its
+// number, whatever order those files arrived in.  Independent spools keep
+// their own physical credentials.
+function replaceBounded(originals: readonly Buffer[], incoming: Buffer, id: number) {
+  const others = originals.filter(original => identify(original)?.id !== id);
   return catalogue(others.concat(incoming));
 }
 

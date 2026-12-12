@@ -1,7 +1,8 @@
-import { records, unique, type Records } from "../custodians/catalogue.js";
+import { locatedRecords, records, unique, type Records } from "../custodians/catalogue.js";
 import type { Evidence } from "../weft/spool.js";
 import { int, key } from "../weft/index-cells.js";
 import { inspectRun } from "./permit.js";
+import { readingTable } from "./plot.js";
 
 export function locateRow(collection: Records, id: string, row: number) {
   key(id);
@@ -10,18 +11,20 @@ export function locateRow(collection: Records, id: string, row: number) {
   if (sample.state === "unknown") {
     return { known: false as const, run: id, errors: sample.issues };
   }
-  const portions = records(collection, id, "tile").filter(x => x.data.y <= row && x.data.y + x.data.rows > row);
-  const related = portions.map(({ data, origins }) => {
+  const portions = locatedRecords(collection, id, "tile").filter(x => x.data.y <= row && x.data.y + x.data.rows > row);
+  const related = portions.map(({ data, origins, disputed }) => {
     const start = (row - data.y) * data.width;
-    return { stage: data.stage, width: data.width, shape: [data.y, data.y + data.rows],
+    return { stage: data.stage, width: data.width, shape: [data.y, data.y + data.rows], disputed,
       indexes: data.indices.slice(start, start + data.width), origins };
   });
-  const endorsements = records(collection, id, "inspection").filter(x => x.data.row === row);
+  const endorsements = locatedRecords(collection, id, "inspection").filter(x => x.data.row === row);
   return { known: true as const, run: id, row, portions: related,
+    readings: readingTable(collection, id, row),
     cellChecks: sample.workshop.examined.filter(x => x.point.y === row),
     missing: sample.evaluation.skipped.find(x => x.row === row) ?? null,
     unassociated: endorsements.filter(x => !sample.workshop.examined.some(y => y.point.x === x.data.line && y.point.y === row))
-      .map(item => ({ col: item.data.line, witness: item.data.witness, sources: item.origins })) };
+      .map(item => ({ col: item.data.line, witness: item.data.witness, condition: item.data.condition,
+        disputed: item.disputed, sources: item.origins })) };
 }
 
 export function crossChecks(collection: Records, id: string, lower: number, higher: number, maximum: number) {
@@ -43,7 +46,7 @@ export function crossChecks(collection: Records, id: string, lower: number, high
       joint.set(check.point.y, seen);
     }
   }
-  for (const [row, accidents] of joint) {
+  for (const [row, accidents] of Array.from(joint).sort(([a], [b]) => a - b)) {
     for (const name of new Set(accidents.map(x => x.condition))) {
       const group = statuses.get(name) ?? { first: row, last: row, rows: 0, amount: 0, evidence: [] };
       const matching = accidents.filter(x => x.condition === name);

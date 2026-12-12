@@ -82,52 +82,97 @@ function parseHead(bytes: Buffer) {
   return { layout, id, size, first, directory };
 }
 
+interface Slot {
+  index: number;
+  section: number;
+  offset: number;
+  length: number;
+  key: number;
+  payload: Buffer;
+  digest: Buffer;
+  intact: boolean;
+}
+
+// Directory rows describe absolute physical ranges. Their row order is not
+// meaningful, so every decision here is made from physical offsets and record
+// content: the same spool decodes identically however its directory is written.
 export function decodeSpool(input: Buffer): Spool {
   const p = parseHead(input);
   const out: Spool = { id: p.id, layout: p.layout, fingerprint: sha(input), items: [], failures: [] };
-  const chosen = new Set<number>();
-  const repeated = new Set<number>();
-  let previous = p.first;
-  let budget = 210_000;
+  const failures = out.failures;
+  const report = (section: number, start: number, reason: string) => failures.push({ section, start, reason });
+  const slots: Slot[] = [];
   for (let i = 0; i < p.size; i++) {
     const row = i * rowSize;
     const section = p.directory.readUInt32BE(row);
     const offset = p.directory.readUInt32BE(row + 6);
     const length = p.directory.readUInt32BE(row + 10);
     const key = p.directory[row + 4];
-    const report = (reason: string) => out.failures.push({ section, start: offset, reason });
-    if (!section || section > p.size || chosen.has(section)) {
-      report("invalid or repeated section index");
-      repeated.add(section);
+    if (!section || section > p.size) {
+      report(section, offset, "invalid or repeated section index");
       continue;
     }
-    chosen.add(section);
-    if (p.directory[row + 5] || offset < previous || length < 1 || length > ceiling.payload || length > input.length - offset) {
-      report("section outside physical range");
+    if (p.directory[row + 5] || offset < p.first || length < 1 || length > ceiling.payload
+        || offset > input.length || length > input.length - offset) {
+      report(section, offset, "section outside physical range");
       continue;
     }
-    previous = offset + length;
     const payload = input.subarray(offset, offset + length);
-    if (!fast(payload).equals(p.directory.subarray(row + 14, row + 22))) {
-      report("section payload digest changed");
+    const digest = p.directory.subarray(row + 14, row + 22);
+    slots.push({ index: i, section, offset, length, key, payload, digest, intact: fast(payload).equals(digest) });
+  }
+  const groups = new Map<number, Slot[]>();
+  for (const slot of slots) {
+    const list = groups.get(slot.section) ?? [];
+    list.push(slot);
+    groups.set(slot.section, list);
+  }
+  const chosen: Slot[] = [];
+  for (const [section, list] of Array.from(groups).sort(([a], [b]) => a - b)) {
+    list.sort((a, b) => Number(b.intact) - Number(a.intact) || a.offset - b.offset || a.length - b.length
+      || a.key - b.key || Buffer.compare(a.digest, b.digest) || a.index - b.index);
+    const [best, ...rest] = list;
+    chosen.push(best);
+    for (const extra of rest) {
+      report(section, extra.offset, extra.intact ? "invalid or repeated section index" : "section payload digest changed");
+    }
+  }
+  const ordered = chosen.sort((a, b) => a.offset - b.offset || a.section - b.section
+    || a.length - b.length || a.index - b.index);
+  const readable: Slot[] = [];
+  let previous = p.first;
+  for (const slot of ordered) {
+    if (!slot.intact) {
+      report(slot.section, slot.offset, "section payload digest changed");
       continue;
     }
+    if (slot.offset < previous) {
+      report(slot.section, slot.offset, "section range overlaps another section");
+      continue;
+    }
+    previous = slot.offset + slot.length;
+    readable.push(slot);
+  }
+  let budget = 210_000;
+  for (const slot of readable) {
     try {
-      const data = unpackRecord(key, payload, p.layout);
+      const data = unpackRecord(slot.key, slot.payload, p.layout);
       if (data.type === "tile") {
         if (data.indices.length > budget) {
           throw new RangeError("expanded cell budget exhausted");
         }
         budget -= data.indices.length;
       }
-      out.items.push({ data, origin: { spool: p.id, section, offset, bytes: length, digest: sha(payload) } });
+      out.items.push({ data, origin: { spool: p.id, section: slot.section, offset: slot.offset,
+        bytes: slot.length, digest: sha(slot.payload) } });
     } catch (error) {
       if (!(error instanceof RangeError || error instanceof SyntaxError || error instanceof TypeError)) {
         throw error;
       }
-      report(error.message);
+      report(slot.section, slot.offset, error.message);
     }
   }
-  out.items = out.items.filter(row => !repeated.has(row.origin.section)).sort((a, b) => a.origin.section - b.origin.section);
+  out.items.sort((a, b) => a.origin.section - b.origin.section);
+  failures.sort((a, b) => a.section - b.section || a.start - b.start || a.reason.localeCompare(b.reason, "en"));
   return out;
 }
